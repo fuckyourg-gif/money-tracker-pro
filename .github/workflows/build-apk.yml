@@ -35,7 +35,6 @@ jobs:
           curl -fsSL --retry 3 https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js -o www/libs/xlsx.full.min.js
           curl -fsSL --retry 3 https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js -o www/libs/html2pdf.bundle.min.js
 
-          ls -lh www/libs/
           for f in tailwind.js chart.umd.min.js lucide.min.js xlsx.full.min.js html2pdf.bundle.min.js; do
             test -s "www/libs/$f"
           done
@@ -72,10 +71,11 @@ jobs:
       - name: Apply custom Wallet Logo as Android App Icon
         run: |
           if [ -f www/icon-512.png ]; then
-            mkdir -p assets
-            cp www/icon-512.png assets/icon-only.png
-            cp www/icon-512.png assets/icon-foreground.png
-            npx --yes @capacitor/assets generate --android --iconBackgroundColor '#0f172a' || true
+            for dir in android/app/src/main/res/mipmap-*dpi; do
+              cp www/icon-512.png "$dir/ic_launcher.png"
+              cp www/icon-512.png "$dir/ic_launcher_round.png"
+              cp www/icon-512.png "$dir/ic_launcher_foreground.png"
+            done
           fi
 
       - name: Build Debug APK
