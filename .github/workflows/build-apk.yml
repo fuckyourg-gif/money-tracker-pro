@@ -1,11 +1,12 @@
-name: Build Money Tracker Pro APK
+name: Build Offline Android APK
 
 on:
   push:
+    branches: [ main ]
   workflow_dispatch:
 
 jobs:
-  build-apk:
+  build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -16,50 +17,75 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Setup Java 17
+      - name: Setup Java 21
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
 
-      - name: Unzip App Package
+      - name: Unzip app and bundle all offline libraries
         run: |
-          mkdir -p www
+          mkdir -p www/libs
           unzip -o money_expense_tracker_live.zip -d www
+          rm -f www/sw.js
 
-      - name: Configure Capacitor Android App
+          curl -fsSL --retry 3 https://cdn.tailwindcss.com/3.4.17 -o www/libs/tailwind.js
+          curl -fsSL --retry 3 https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js -o www/libs/chart.umd.min.js
+          curl -fsSL --retry 3 https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js -o www/libs/lucide.min.js
+          curl -fsSL --retry 3 https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js -o www/libs/xlsx.full.min.js
+          curl -fsSL --retry 3 https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js -o www/libs/html2pdf.bundle.min.js
+
+          ls -lh www/libs/
+          for f in tailwind.js chart.umd.min.js lucide.min.js xlsx.full.min.js html2pdf.bundle.min.js; do
+            test -s "www/libs/$f"
+          done
+
+          python3 - << 'EOF'
+          with open('www/index.html', 'r', encoding='utf-8') as f:
+              html = f.read()
+
+          replacements = {
+              'https://cdn.tailwindcss.com/3.4.17': './libs/tailwind.js',
+              'https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js': './libs/chart.umd.min.js',
+              'https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js': './libs/lucide.min.js',
+              'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js': './libs/xlsx.full.min.js',
+              'https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js': './libs/html2pdf.bundle.min.js',
+          }
+
+          for old, new in replacements.items():
+              assert old in html, f"Missing URL: {old}"
+              html = html.replace(old, new)
+
+          with open('www/index.html', 'w', encoding='utf-8') as f:
+              f.write(html)
+          print("All 5 libraries successfully bundled offline!")
+          EOF
+
+      - name: Initialize Capacitor Android project
         run: |
           npm init -y
-          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
-          cat << 'EOF' > capacitor.config.json
-          {
-            "appId": "com.moneytrackerpro.app",
-            "appName": "Money Tracker Pro",
-            "webDir": "www",
-            "android": {
-              "allowMixedContent": true
-            }
-          }
-          EOF
+          npm install @capacitor/core @capacitor/cli @capacitor/android
+          npx cap init "Money Tracker Pro" "com.moneytracker.pro" --web-dir www
           npx cap add android
           npx cap sync android
 
-      - name: Set Permanent App Icon
+      - name: Apply custom Wallet Logo as Android App Icon
         run: |
-          rm -rf android/app/src/main/res/mipmap-anydpi-v26
-          for dir in android/app/src/main/res/mipmap-*; do
-            cp www/icon-512.png "$dir/ic_launcher.png"
-            cp www/icon-512.png "$dir/ic_launcher_round.png"
-          done
+          if [ -f www/icon-512.png ]; then
+            mkdir -p assets
+            cp www/icon-512.png assets/icon-only.png
+            cp www/icon-512.png assets/icon-foreground.png
+            npx --yes @capacitor/assets generate --android --iconBackgroundColor '#0f172a' || true
+          fi
 
-      - name: Build Android APK
+      - name: Build Debug APK
         run: |
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug
 
-      - name: Upload Downloadable APK
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MoneyTrackerPro-APK
+          name: MoneyTrackerPro-Offline-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
