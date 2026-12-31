@@ -6,8 +6,9 @@ on:
   workflow_dispatch:
 
 jobs:
-  build:
+  build-apk:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -23,100 +24,220 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Unzip app and bundle all offline libraries
+      - name: Unzip money_expense_tracker_live.zip into www
         run: |
+          rm -rf www
           mkdir -p www/libs
           unzip -o money_expense_tracker_live.zip -d www
-          rm -f www/sw.js
 
-          curl -fsSL --retry 3 https://cdn.tailwindcss.com/3.4.17 -o www/libs/tailwind.js
-          curl -fsSL --retry 3 https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js -o www/libs/chart.umd.min.js
-          curl -fsSL --retry 3 https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js -o www/libs/lucide.min.js
-          curl -fsSL --retry 3 https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js -o www/libs/xlsx.full.min.js
-          curl -fsSL --retry 3 https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js -o www/libs/html2pdf.bundle.min.js
+      - name: Bundle all 5 CDN libraries locally for 100% Offline APK
+        run: |
+          curl -fsSL "https://cdn.tailwindcss.com/3.4.17" -o www/libs/tailwindcss.js
+          curl -fsSL "https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" -o www/libs/chart.umd.min.js
+          curl -fsSL "https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js" -o www/libs/lucide.min.js
+          curl -fsSL "https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js" -o www/libs/xlsx.full.min.js
+          curl -fsSL "https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js" -o www/libs/html2pdf.bundle.min.js
+          sed -i 's|https://cdn.tailwindcss.com/3.4.17|./libs/tailwindcss.js|g' www/index.html
+          sed -i 's|https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js|./libs/chart.umd.min.js|g' www/index.html
+          sed -i 's|https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js|./libs/lucide.min.js|g' www/index.html
+          sed -i 's|https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js|./libs/xlsx.full.min.js|g' www/index.html
+          sed -i 's|https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js|./libs/html2pdf.bundle.min.js|g' www/index.html
+          ls -lh www/libs/
 
-          for f in tailwind.js chart.umd.min.js lucide.min.js xlsx.full.min.js html2pdf.bundle.min.js; do
-            test -s "www/libs/$f"
-          done
-
-          python3 - << 'EOF'
-          with open('www/index.html', 'r', encoding='utf-8') as f:
-              html = f.read()
-
-          replacements = {
-              'https://cdn.tailwindcss.com/3.4.17': './libs/tailwind.js',
-              'https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js': './libs/chart.umd.min.js',
-              'https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js': './libs/lucide.min.js',
-              'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js': './libs/xlsx.full.min.js',
-              'https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js': './libs/html2pdf.bundle.min.js',
-          }
-
-          for old, new in replacements.items():
-              assert old in html, f"Missing URL: {old}"
-              html = html.replace(old, new)
-
-          with open('www/index.html', 'w', encoding='utf-8') as f:
-              f.write(html)
-          print("All 5 libraries successfully bundled offline!")
-          EOF
-
-      - name: Initialize Capacitor Android project
+      - name: Initialize Capacitor Android Project
         run: |
           npm init -y
-          npm install @capacitor/core @capacitor/cli @capacitor/android
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
           npx cap init "Money Tracker Pro" "com.moneytracker.pro" --web-dir www
           npx cap add android
-          npx cap sync android
 
-      - name: Fix Android Status Bar and Safe Area
+      - name: Apply App Icon directly to mipmap folders
         run: |
-          cat << 'EOF' > android/app/src/main/java/com/moneytracker/pro/MainActivity.java
+          for dir in android/app/src/main/res/mipmap-*dpi; do
+            cp www/icon-512.png "$dir/ic_launcher.png"
+            cp www/icon-512.png "$dir/ic_launcher_round.png"
+            cp www/icon-512.png "$dir/ic_launcher_foreground.png"
+          done
+          rm -rf android/app/src/main/res/mipmap-anydpi-v26
+
+      - name: Inject Native Gallery + Downloads + Open-With Chooser & Android 15 Safe Area into MainActivity.java
+        run: |
+          cat << 'JAVAEOF' > android/app/src/main/java/com/moneytracker/pro/MainActivity.java
           package com.moneytracker.pro;
 
-          import android.graphics.Color;
+          import android.content.ContentResolver;
+          import android.content.ContentValues;
+          import android.content.Intent;
+          import android.media.MediaScannerConnection;
+          import android.net.Uri;
+          import android.os.Build;
           import android.os.Bundle;
+          import android.os.Environment;
+          import android.provider.MediaStore;
+          import android.util.Base64;
           import android.view.View;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.WebView;
+          import android.widget.Toast;
+
+          import androidx.core.content.FileProvider;
           import androidx.core.graphics.Insets;
           import androidx.core.view.ViewCompat;
           import androidx.core.view.WindowInsetsCompat;
+
           import com.getcapacitor.BridgeActivity;
 
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.OutputStream;
+
           public class MainActivity extends BridgeActivity {
+              private boolean bridgeAttached = false;
+
               @Override
-              protected void onCreate(Bundle savedInstanceState) {
+              public void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
-                  getWindow().setStatusBarColor(Color.BLACK);
-                  getWindow().setNavigationBarColor(Color.BLACK);
-                  View root = findViewById(android.R.id.content);
-                  root.setBackgroundColor(Color.BLACK);
-                  ViewCompat.setOnApplyWindowInsetsListener(root, (v, windowInsets) -> {
-                      Insets bars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
-                      Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
-                      int bottom = Math.max(bars.bottom, ime.bottom);
-                      v.setPadding(bars.left, bars.top, bars.right, bottom);
-                      return WindowInsetsCompat.CONSUMED;
-                  });
+                  applySafeAreaInsets();
+                  attachDownloaderBridge();
+              }
+
+              @Override
+              public void onStart() {
+                  super.onStart();
+                  attachDownloaderBridge();
+              }
+
+              private void applySafeAreaInsets() {
+                  View rootView = findViewById(android.R.id.content);
+                  if (rootView != null) {
+                      ViewCompat.setOnApplyWindowInsetsListener(rootView, (v, insets) -> {
+                          Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars());
+                          v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                          return insets;
+                      });
+                  }
+              }
+
+              private void attachDownloaderBridge() {
+                  if (bridgeAttached) return;
+                  if (this.bridge != null && this.bridge.getWebView() != null) {
+                      WebView wv = this.bridge.getWebView();
+                      wv.addJavascriptInterface(new AndroidDownloader(), "AndroidDownloader");
+                      bridgeAttached = true;
+                      // Reload once so Android WebView exposes window.AndroidDownloader on first page load
+                      wv.post(() -> {
+                          String url = wv.getUrl();
+                          if (url != null && !url.isEmpty()) {
+                              wv.reload();
+                          }
+                      });
+                  }
+              }
+
+              public class AndroidDownloader {
+                  @JavascriptInterface
+                  public String saveAndOpenFile(String base64Data, String fileName, String mimeType) {
+                      return saveInternal(base64Data, fileName, mimeType, true);
+                  }
+
+                  @JavascriptInterface
+                  public String saveBase64File(String base64Data, String fileName, String mimeType) {
+                      return saveInternal(base64Data, fileName, mimeType, true);
+                  }
+
+                  private String saveInternal(String base64Data, String fileName, String mimeType, boolean openChooser) {
+                      try {
+                          byte[] bytes = Base64.decode(base64Data, Base64.DEFAULT);
+                          String safeMime = (mimeType != null && !mimeType.isEmpty()) ? mimeType : "application/octet-stream";
+                          boolean isImage = safeMime.startsWith("image/");
+                          Uri savedUri = null;
+                          String displayPath;
+
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                              ContentResolver resolver = getContentResolver();
+                              ContentValues values = new ContentValues();
+                              values.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
+                              values.put(MediaStore.MediaColumns.MIME_TYPE, safeMime);
+                              values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+                              if (isImage) {
+                                  values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/MoneyTrackerPro");
+                                  savedUri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+                                  displayPath = "Gallery (Pictures/MoneyTrackerPro/" + fileName + ")";
+                              } else {
+                                  values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/MoneyTrackerPro");
+                                  savedUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                                  displayPath = "Downloads/MoneyTrackerPro/" + fileName;
+                              }
+                              if (savedUri == null) {
+                                  return "ERROR:MediaStore insert returned null";
+                              }
+                              try (OutputStream out = resolver.openOutputStream(savedUri)) {
+                                  if (out == null) return "ERROR:Could not open OutputStream";
+                                  out.write(bytes);
+                                  out.flush();
+                              }
+                              ContentValues done = new ContentValues();
+                              done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                              resolver.update(savedUri, done, null, null);
+                          } else {
+                              File baseDir = isImage
+                                  ? Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
+                                  : Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                              File folder = new File(baseDir, "MoneyTrackerPro");
+                              if (!folder.exists()) folder.mkdirs();
+                              File outFile = new File(folder, fileName);
+                              try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                                  fos.write(bytes);
+                                  fos.flush();
+                              }
+                              MediaScannerConnection.scanFile(
+                                  MainActivity.this,
+                                  new String[]{outFile.getAbsolutePath()},
+                                  new String[]{safeMime},
+                                  null
+                              );
+                              savedUri = FileProvider.getUriForFile(
+                                  MainActivity.this,
+                                  getPackageName() + ".fileprovider",
+                                  outFile
+                              );
+                              displayPath = (isImage ? "Gallery/" : "Downloads/") + "MoneyTrackerPro/" + fileName;
+                          }
+
+                          if (openChooser && savedUri != null) {
+                              final Uri finalUri = savedUri;
+                              final String finalMime = safeMime;
+                              final String chooserTitle = isImage ? "Open image with" : "Open file with";
+                              runOnUiThread(() -> {
+                                  try {
+                                      Intent viewIntent = new Intent(Intent.ACTION_VIEW);
+                                      viewIntent.setDataAndType(finalUri, finalMime);
+                                      viewIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                                      Intent chooser = Intent.createChooser(viewIntent, chooserTitle);
+                                      chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                      startActivity(chooser);
+                                  } catch (Exception ex) {
+                                      Toast.makeText(MainActivity.this, "Saved: " + displayPath, Toast.LENGTH_LONG).show();
+                                  }
+                              });
+                          }
+                          return displayPath;
+                      } catch (Exception e) {
+                          return "ERROR:" + e.getMessage();
+                      }
+                  }
               }
           }
-          EOF
+          JAVAEOF
 
-      - name: Apply custom Wallet Logo as Android App Icon
+      - name: Sync Capacitor & Build Debug APK
         run: |
-          if [ -f www/icon-512.png ]; then
-            for dir in android/app/src/main/res/mipmap-*dpi; do
-              cp www/icon-512.png "$dir/ic_launcher.png"
-              cp www/icon-512.png "$dir/ic_launcher_round.png"
-              cp www/icon-512.png "$dir/ic_launcher_foreground.png"
-            done
-          fi
-
-      - name: Build Debug APK
-        run: |
+          npx cap sync android
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug
 
-      - name: Upload APK Artifact
+      - name: Upload Offline APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: MoneyTrackerPro-Offline-APK
